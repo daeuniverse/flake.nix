@@ -1,5 +1,5 @@
 {
-  pnpm,
+  pnpm_10,
   fetchPnpmDeps,
   pnpmConfigHook,
   nodejs,
@@ -11,6 +11,8 @@
 }:
 
 let
+  # fetcherVersion 3 requires pnpm 10 or earlier.
+  pnpm = pnpm_10;
   metadata = (builtins.fromJSON (builtins.readFile ../metadata.json)).daed.release;
   pname = "daed";
   inherit (metadata) version;
