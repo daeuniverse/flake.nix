@@ -2,7 +2,7 @@
 
 ![LINT state](https://github.com/daeuniverse/flake.nix/actions/workflows/lint.yaml/badge.svg)
 ![EVAL state](https://github.com/daeuniverse/flake.nix/actions/workflows/eval.yaml/badge.svg)
-[![built with garnix](https://img.shields.io/endpoint.svg?url=https%3A%2F%2Fgarnix.io%2Fapi%2Fbadges%2Fdaeuniverse%2Fflake.nix%3Fbranch%3Dmain)](https://garnix.io)
+[![Publish to Cachix](https://github.com/daeuniverse/flake.nix/actions/workflows/cachix.yml/badge.svg?branch=main)](https://github.com/daeuniverse/flake.nix/actions/workflows/cachix.yml)
 
 ## Use with flake
 
@@ -201,15 +201,13 @@ Or you may verify the build result directly with the binary:
 
 ## Binary cache
 
-We use garnix cache and provide both `x86_64-linux` and `aarch64-linux` build products.
-
-To setup the garnix cache:
+GitHub Actions publishes `x86_64-linux` and `aarch64-linux` packages from `main` to [Cachix](https://daeuniverse.cachix.org). To use the public cache, run `cachix use daeuniverse` or add the following to your NixOS configuration:
 
 ```nix
 nix.settings = {
-  substituters = ["https://cache.garnix.io"];
-  trusted-public-keys = [
-    "cache.garnix.io:CTFPyKSLcx5RMJKfLo5EEPUObbA78b0YQ2DTCJXqr9g="
+  extra-substituters = [ "https://daeuniverse.cachix.org" ];
+  extra-trusted-public-keys = [
+    "daeuniverse.cachix.org-1:wjGntgPhhgfNtLykCJ+RWxcJ6uvM4gFd4nhuelo8C54="
   ];
 };
 ```

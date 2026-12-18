@@ -1,0 +1,56 @@
+name: Publish to Cachix
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    if: github.repository == 'daeuniverse/flake.nix' && github.ref == 'refs/heads/main'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - system: x86_64-linux
+            runner: ubuntu-24.04
+          - system: aarch64-linux
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@v32
+      - uses: cachix/cachix-action@v18
+        with:
+          name: daeuniverse
+          skipPush: true
+
+      - name: Build public packages
+        id: build
+        shell: bash
+        run: |
+          set -euo pipefail
+          packages="packages.${{ matrix.system }}"
+          nix eval --json ".#$packages" --apply builtins.attrNames \
+            | jq -er --arg prefix ".#$packages." '.[] | $prefix + .' > "$RUNNER_TEMP/targets"
+          status=0
+          while IFS= read -r target; do
+            nix build --no-link --print-out-paths "$target" >> "$RUNNER_TEMP/outputs" || status=1
+          done < "$RUNNER_TEMP/targets"
+          exit "$status"
+
+      - name: Push package outputs and their runtime dependencies
+        if: ${{ !cancelled() && steps.build.outcome != 'skipped' }}
+        shell: bash
+        env:
+          CACHIX_AUTH_TOKEN: ${{ secrets.DAEUNIVERSE_CACHIX_AUTH_TOKEN }}
+        run: |
+          set -euo pipefail
+          : "${CACHIX_AUTH_TOKEN:?Missing Cachix write token}"
+          test -s "$RUNNER_TEMP/outputs"
+          sort -u "$RUNNER_TEMP/outputs" | cachix push daeuniverse
