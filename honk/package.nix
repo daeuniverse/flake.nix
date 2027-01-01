@@ -69,7 +69,21 @@ let
           find . -type f -name "honk-ebpf"
           exit 1
         fi
-        cp $binPath $out/bin/honk-ebpf
+        cp "$binPath" $out/bin/honk-ebpf
+        # Older revisions only build honk-ebpf.
+        objectDir=$(dirname "$binPath")
+        if [ -f "$objectDir/honk-host" ]; then
+          cp "$objectDir/honk-tun" $out/bin/honk-tun
+          # Match the host object size limit in upstream ci/ebpf-objects.sh.
+          host="$objectDir/honk-host"
+          if [ "$(wc -c < "$host")" -ge 32768 ]; then
+            ${rustToolchain}/lib/rustlib/$(rustc --print host-tuple)/bin/llvm-objcopy \
+              --strip-debug "$host" $out/bin/honk-host
+          else
+            cp "$host" $out/bin/honk-host
+          fi
+          test "$(wc -c < $out/bin/honk-host)" -lt 32768
+        fi
         runHook postInstall
       '';
     }
@@ -115,6 +129,8 @@ let
     // {
       inherit cargoArtifacts;
       HONK_EBPF_OBJECT = "${ebpfPackage}/bin/honk-ebpf";
+      HONK_HOST_EBPF_OBJECT = "${ebpfPackage}/bin/honk-host";
+      HONK_TUN_EBPF_OBJECT = "${ebpfPackage}/bin/honk-tun";
       cargoExtraArgs = "-p honk-core --features ebpf";
       doCheck = false; # Skip tests for now as they might require networking
 
