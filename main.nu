@@ -50,7 +50,8 @@ def "main sync" [
     let vendor_hash = $hash_lines | str trim | split row " " | last
     $vendor_hash
   }
-  mut metadata = open ./metadata.json
+  let original = open ./metadata.json
+  mut metadata = $original
   let version_to_sync = if (($versions | length) == 0) {
     ["release" "unstable"]
   } else {
@@ -129,16 +130,25 @@ def "main sync" [
       }
     }
 
+    # Crane reads honk's Cargo.lock files directly. Only Go packages need vendorHash.
+    if $project == "honk" {
+      continue
+    }
+
     log info "save file for calc vendorHash"
     $metadata | save ./metadata.json -f
     let new_vendor_hash = do $get_vendor_hash $v;
     if ($new_vendor_hash == null) {
       log info "skip modify vendorHash"
-      return;
+      continue
     }
     $metadata = $metadata | update $project { update $v { update vendorHash $new_vendor_hash } };
   }
 
+  if $metadata == $original {
+    log info "metadata unchanged"
+    return
+  }
   log info "save final file"
   $metadata | save ./metadata.json -f
   cat ./metadata.json

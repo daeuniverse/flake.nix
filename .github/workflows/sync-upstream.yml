@@ -5,7 +5,7 @@ on:
     inputs:
       project:
         type: choice
-        description: upstream project name
+        description: Upstream project name
         options:
           - dae
           - daed
@@ -13,116 +13,91 @@ on:
         required: true
       suffix:
         type: string
-        required: false
-        default: "unstable"
-        description: suffix of package name, e.g. unstable, release
+        default: unstable
+        description: Package suffix (unstable, release, or a custom name)
       revision:
         type: string
-        required: false
-        description: revision to sync
-        
-env:
-  WORKFLOW_FILE: automerge-sync-pr.yml
+        description: Git revision for a custom suffix
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sync-upstream-${{ inputs.project }}-${{ inputs.suffix }}
+  cancel-in-progress: true
 
 jobs:
   sync-upstream:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    env:
+      PROJECT: ${{ inputs.project }}
+      SUFFIX: ${{ inputs.suffix }}
+      REVISION: ${{ inputs.revision }}
     steps:
-      - name: Generate GitHub auth token
-        # https://github.com/tibdex/github-app-token
-        id: generate_token
-        uses: tibdex/github-app-token@v2.1.0
+      - name: Validate sync inputs
+        shell: bash
+        run: |
+          [[ "$SUFFIX" =~ ^[a-zA-Z0-9][a-zA-Z0-9_-]*$ ]] || { echo 'Invalid package suffix'; exit 1; }
+          case "$SUFFIX" in
+            unstable|release)
+              [[ -z "$REVISION" ]] || { echo 'Only custom suffixes accept a revision'; exit 1; } ;;
+            *)
+              [[ -n "$REVISION" ]] || { echo 'Custom suffixes require a revision'; exit 1; } ;;
+          esac
+
+      - uses: actions/checkout@v7
         with:
-          app_id: ${{ secrets.GH_APP_ID }}
-          private_key: ${{ secrets.GH_APP_PRIVATE_KEY }}
-
-      - uses: actions/checkout@main
+          persist-credentials: false
+      - uses: cachix/install-nix-action@v32
+      - uses: cachix/cachix-action@v18
         with:
-          token: ${{ steps.generate_token.outputs.token }}
+          name: daeuniverse
+          skipPush: true
 
-      - uses: DeterminateSystems/nix-installer-action@main
-      - uses: DeterminateSystems/flakehub-cache-action@main
-      - uses: DeterminateSystems/flake-checker-action@main
-
-      - name: Update unstable package
-        id: "update-unstable"
-        if: "${{ github.event.inputs.revision == '' && github.event.inputs.suffix == 'unstable' }}"
+      - name: Sync upstream metadata
+        id: sync
+        shell: bash
         run: |
-          nix develop -c ./main.nu sync ${{ inputs.project }} unstable
-        
-      - name: Update package with revision
-        id: "update-with-rev"
-        # skip while revision set but suffix keeps default (unstable)
-        if: "${{ steps.update-unstable.outcome == 'skipped' && github.event.inputs.suffix != 'unstable' }}"
-        run: |
-          nix develop -c ./main.nu sync ${{ inputs.project }} ${{ inputs.suffix }} --rev ${{ inputs.revision }}
-
-      - name: Check package update step outcome
-        run: |
-          if [[ "${{ steps.update-with-rev.outcome }}" != "success" && "${{ steps.update-unstable.outcome }}" != "success" ]]; then
-            echo "Update Package Failed"
-            exit 1
+          nix develop -c ./main.nu sync "$PROJECT" "$SUFFIX" --rev "$REVISION"
+          if git diff --quiet -- metadata.json; then
+            echo 'Already up to date, skipping build and pull request.'
+          else
+            echo 'changed=true' >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Commit changes
-        uses: EndBug/add-and-commit@main
+      - name: Build updated package
+        if: steps.sync.outputs.changed == 'true'
+        run: nix build --no-link ".#$PROJECT-$SUFFIX"
+
+      - name: Generate GitHub App token
+        if: steps.sync.outputs.changed == 'true'
+        id: app
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
-          add: "metadata.json"
-          commit: --signoff
-          message: "chore(${{ inputs.project }}): sync ${{ inputs.suffix }}"
-          push: false
+          app-id: ${{ secrets.GH_APP_ID }}
+          private-key: ${{ secrets.GH_APP_PRIVATE_KEY }}
 
-      - name: Push to sync-target
-        run: |
-          git checkout -b sync-target
-          git push -u origin sync-target
-
-      - name: Build
-        run: |
-          #!/usr/bin/env bash
-          set -exuo pipefail
-          nix build .#${{ inputs.project }}-${{ inputs.suffix }}
-
-      - name: Create Pull Request
-        id: create_pr
-        uses: actions/github-script@main
+      - name: Create or update sync pull request
+        if: steps.sync.outputs.changed == 'true'
+        id: pr
+        uses: peter-evans/create-pull-request@9f65713476493cc4f5e5936bffc153e912e103d6 # v8.1.6
         with:
-          github-token: ${{ steps.generate_token.outputs.token }}
-          script: |
-            const { PROJECT, SUFFIX, REVISION } = process.env
-            const { data: pull_request } = await github.rest.pulls.create({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              title: `chore(${PROJECT}): sync to ${REVISION || "refs/head/main"}`,
-              body: `This PR merges the ${PROJECT}-${SUFFIX} latest update from upstream.`,
-              head: 'sync-target',
-              base: 'main',
-            });
+          token: ${{ steps.app.outputs.token }}
+          add-paths: metadata.json
+          signoff: true
+          commit-message: 'chore(${{ inputs.project }}): sync ${{ inputs.suffix }}'
+          branch: sync/${{ inputs.project }}-${{ inputs.suffix }}
+          base: main
+          title: 'chore(${{ inputs.project }}): sync ${{ inputs.suffix }}'
+          body: Update `${{ inputs.project }}-${{ inputs.suffix }}` from upstream.
+          labels: chore, automated-pr, automerge, sync-upstream:auto
 
-            await github.rest.issues.addLabels({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              issue_number: pull_request.number,
-              labels: ['chore', 'automated-pr', 'automerge', 'sync-upstream:auto']
-            });
-
-            core.setOutput('pr_number', pull_request.number)
-
-            console.log(`Created pull request ${pull_request.number}`);
+      - name: Dispatch auto-merge
+        if: steps.pr.outputs.pull-request-number != ''
         env:
-          PROJECT: ${{ inputs.project }}
-          SUFFIX: ${{ inputs.suffix }}
-          REVISION: ${{ inputs.revision }}
-
-      - name: Dispatch Automerge Sync-PR Workflow
-        uses: convictional/trigger-workflow-and-wait@v1.6.5
-        with:
-          owner: ${{ github.repository_owner }}
-          repo: flake.nix
-          github_token: ${{ steps.generate_token.outputs.token }}
-          workflow_file_name: ${{ env.WORKFLOW_FILE }}
-          ref: main
-          client_payload: '{"pr_number":"${{ steps.create_pr.outputs.pr_number }}","project":"${{ inputs.project }}"}'
-          trigger_workflow: true
-          propagate_failure: false
-          wait_workflow: false
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          PR_NUMBER: ${{ steps.pr.outputs.pull-request-number }}
+        run: |
+          gh workflow run automerge-sync-pr.yml --ref main \
+            -f pr_number="$PR_NUMBER" -f project="$PROJECT"
